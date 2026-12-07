@@ -5,35 +5,53 @@ permissions:
 
 on:
   schedule:
-    - cron: "0 0 * * *" # every day
+    - cron: "17 0 * * *" # every day (off-peak UTC minute)
   workflow_dispatch:
+
+concurrency:
+  group: upstream-sync
+  cancel-in-progress: false
 
 jobs:
   sync_latest_from_upstream:
     name: Sync latest commits from upstream repo
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     if: ${{ github.event.repository.fork }}
 
     steps:
-      # Step 1: run a standard checkout action
-      - name: Checkout target repo
-        uses: actions/checkout@v3
+      - name: Check for upstream commits
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          ahead=$(gh api "repos/${GITHUB_REPOSITORY}/compare/master...felixonmars:master" --jq '.ahead_by')
+          if [ "$ahead" -gt 0 ]; then
+            echo "needs_sync=true" >> "$GITHUB_OUTPUT"
+            echo "Upstream has $ahead new commit(s)."
+          else
+            echo "needs_sync=false" >> "$GITHUB_OUTPUT"
+            echo "Fork already contains the latest upstream commit."
+          fi
 
-      # Step 2: run the sync action
+      - name: Checkout target repo
+        if: steps.check.outputs.needs_sync == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
       - name: Sync upstream changes
+        if: steps.check.outputs.needs_sync == 'true'
         id: sync
-        uses: aormsby/Fork-Sync-With-Upstream-action@v3.4
+        uses: aormsby/Fork-Sync-With-Upstream-action@83d78e8c4bf524e79b091cf257deba4dee9e60df # v3.4.3
         with:
           upstream_sync_repo: felixonmars/dnsmasq-china-list
           upstream_sync_branch: master
           target_sync_branch: master
-          target_repo_token: ${{ secrets.GITHUB_TOKEN }} # automatically generated, no need to set
-
-          # Set test_mode true to run tests instead of the true action!!
+          target_repo_token: ${{ secrets.GITHUB_TOKEN }}
           test_mode: false
 
       - name: Sync check
         if: failure()
         run: |
-          echo "[Error] 由于上游仓库的 workflow 文件变更，导致 GitHub 自动暂停了本次自动更新，需要手动 Sync Fork 一次。"
+          echo "[Error] 上游检查或同步失败（可能是上游变更了 workflow 文件导致 GITHUB_TOKEN 无权推送，需要手动 Sync Fork 一次，或网络/合并冲突异常），请查看上方日志。"
           exit 1

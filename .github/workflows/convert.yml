@@ -1,46 +1,73 @@
 name: Convert Conf Files and Push to Repo
 
+permissions:
+  contents: write
+
 on:
-  schedule:
-    - cron: "0 1 * * *" # every day
+  workflow_run:
+    workflows: ["Upstream Sync"]
+    types: [completed]
   workflow_dispatch:
+
+concurrency:
+  group: convert-conf-files
+  cancel-in-progress: false
 
 jobs:
   convert_conf_files:
     runs-on: ubuntu-latest
-    
+    timeout-minutes: 15
+    if: ${{ github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success' }}
+
     steps:
-    - name: Checkout code
-      uses: actions/checkout@v3
+      - name: Determine target branch
+        id: branch
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "workflow_run" ]; then
+            echo "name=${DEFAULT_BRANCH}" >> "$GITHUB_OUTPUT"
+          else
+            echo "name=${REF_NAME}" >> "$GITHUB_OUTPUT"
+          fi
 
-    - name: Set up Python
-      uses: actions/setup-python@v2
-      with:
-        python-version: 3.9
-    
-    - name: Install dependencies
-      run: pip3 install glob2
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ steps.branch.outputs.name }}
 
-    - name: Convert Conf Files
-      env:
-        CN_DNS: ${{ vars.CN_DNS }}
-        THE_DNS: ${{ vars.THE_DNS }}
-      run: python convert.py
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.14"
 
-    - name: Check for changes
-      run: |
-        if ! git diff --quiet; then
-          git config --local user.email "action@github.com"
-          git config --local user.name "GitHub Action"
-          current_time=$(date +'%Y-%m-%d %H:%M:%S')
-          git add .
-          git commit -m "Convert conf files to txt - $current_time"
-        else
-          echo "No changes to commit."
-        fi
+      - name: Convert Conf Files
+        env:
+          CN_DNS: ${{ vars.CN_DNS }}
+          THE_DNS: ${{ vars.THE_DNS }}
+        run: python convert.py
 
-    - name: Push changes
-      uses: ad-m/github-push-action@v0.6.0
-      with:
-        github_token: ${{ secrets.GITHUB_TOKEN }}
-        branch: master
+      - name: Commit changes
+        id: commit
+        run: |
+          set -euo pipefail
+          git add -A converted/
+          if ! git diff --cached --quiet; then
+            git config --local user.email "action@github.com"
+            git config --local user.name "GitHub Action"
+            current_time=$(date -u +'%Y-%m-%d %H:%M:%S UTC')
+            git commit -m "Convert conf files to txt - $current_time"
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            echo "No changes to commit."
+          fi
+
+      - name: Push changes
+        if: steps.commit.outputs.changed == 'true'
+        env:
+          TARGET_BRANCH: ${{ steps.branch.outputs.name }}
+        run: git push origin "HEAD:${TARGET_BRANCH}"
